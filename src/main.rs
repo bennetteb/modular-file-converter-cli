@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand, Args};
+use modular_file_converter_cli::{error::MFCCError};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -35,7 +36,7 @@ struct ConvertArgs {
     output: String
 }
 
-fn main() {
+fn main() -> Result<(), MFCCError> {
     let cli = Cli::parse();
 
     match &cli.command {
@@ -52,4 +53,5 @@ fn main() {
         }
 
     }
+    Ok(())
 }
