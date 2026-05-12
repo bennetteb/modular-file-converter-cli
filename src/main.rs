@@ -1,57 +1,62 @@
-use clap::{Parser, Subcommand, Args};
-use modular_file_converter_cli::{error::MFCCError};
+use clap::{Args, Parser, Subcommand};
+
+use modular_file_converter_cli::error::MFCCError;
+use modular_file_converter_cli::executor;
 
 #[derive(Parser)]
-#[command(version, about, long_about = None)]
+#[command(name = "omni", version, about = "unified offline file converter engine")]
 struct Cli {
     #[command(subcommand)]
-    command: Commands
+    command: Commands,
 }
 
 #[derive(Subcommand)]
 enum Commands {
+    // manage converter plugins
+    #[command(about = "manage converter plugins")]
     Plugin(PluginArgs),
-    Convert(ConvertArgs)
+    // convert a file from one format to another
+    #[command(about = "convert a file from one format to another")]
+    Convert(ConvertArgs),
 }
 
 #[derive(Args)]
 struct PluginArgs {
     #[command(subcommand)]
-    action: PluginCommands
+    action: PluginCommands,
 }
 
 #[derive(Subcommand)]
 enum PluginCommands {
-    Install {
-        name: String
-    },
-    Link {
-        path: String
-    }
+    #[command(about = "install a plugin from the registry")]
+    Install { name: String },
+    #[command(about = "sideload a plugin from a local path")]
+    Link { path: String },
 }
 
 #[derive(Args)]
 struct ConvertArgs {
     input: String,
-    output: String
+    output: String,
 }
 
 fn main() -> Result<(), MFCCError> {
     let cli = Cli::parse();
 
-    match &cli.command {
-        Commands::Plugin(plugin_args) => match &plugin_args.action {
+    match cli.command {
+        Commands::Plugin(plugin_args) => match plugin_args.action {
             PluginCommands::Install { name } => {
-                println!("Installing Plugin: {}", name)
-            },
+                println!("Installing plugin: {name}");
+            }
             PluginCommands::Link { path } => {
-                println!("Linking path: {}", path)
+                println!("Linking path: {path}");
             }
         },
         Commands::Convert(convert_args) => {
-            println!("Converting {} to {}", convert_args.input, convert_args.output)
+            executor::convert(&convert_args.input, &convert_args.output)?;
+            println!("Converted {} -> {}", convert_args.input, convert_args.output);
         }
-
     }
+
     Ok(())
 }
