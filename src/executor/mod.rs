@@ -1,58 +1,18 @@
-// single file conversion. picks an external tool from the file extensions,
-// runs it with plain array args (no shell), and only writes the final file
-// once the tool exits cleanly.
+// single file conversion. finds a plugin that handles the extension pair, runs
+// it with plain array args (no shell), and only writes the final file once the
+// tool exits cleanly.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::MFCCError;
+use crate::plugins;
+use crate::registry::{self, Source, ToolSpec};
 
-// external tools we know how to drive for now
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Converter {
-    Pandoc,
-    Ffmpeg,
-}
-
-impl Converter {
-    fn program(self) -> &'static str {
-        match self {
-            Converter::Pandoc => "pandoc",
-            Converter::Ffmpeg => "ffmpeg",
-        }
-    }
-
-    // both tools work out the format from the staging file extension, which is
-    // why staging keeps the destination extension
-    fn args(self, input: &Path, staging: &Path) -> Vec<PathBuf> {
-        match self {
-            Converter::Pandoc => {
-                vec![input.to_path_buf(), PathBuf::from("-o"), staging.to_path_buf()]
-            }
-            Converter::Ffmpeg => vec![
-                PathBuf::from("-loglevel"),
-                PathBuf::from("error"),
-                PathBuf::from("-y"),
-                PathBuf::from("-i"),
-                input.to_path_buf(),
-                staging.to_path_buf(),
-            ],
-        }
-    }
-}
-
-const DOCUMENT_EXTS: &[&str] = &[
-    "md", "markdown", "html", "htm", "tex", "latex", "epub", "rst", "org", "docx", "odt",
-];
-
-const MEDIA_EXTS: &[&str] = &[
-    "mp4", "mkv", "avi", "mov", "webm", "gif", "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus",
-];
-
-// convert input into output, choosing the tool from the extensions. writes the
+// convert input into output, picking a plugin from the extensions. writes the
 // destination atomically on success and cleans up the staging file on failure.
 pub fn convert(input: &str, output: &str) -> Result<(), MFCCError> {
     let input = Path::new(input);
@@ -65,10 +25,20 @@ pub fn convert(input: &str, output: &str) -> Result<(), MFCCError> {
         )));
     }
 
-    let converter = select_converter(input, output)?;
-    let staging = staging_path(output)?;
+    let from = extension(input).unwrap_or_default();
+    let to = extension(output).unwrap_or_default();
 
-    match run(converter, input, &staging) {
+    let plugin = plugins::find(&from, &to).ok_or_else(|| {
+        MFCCError::PluginNotFound(format!("no converter for '.{from}' -> '.{to}'"))
+    })?;
+
+    let spec = plugin.tool();
+    let program = resolve_tool(&spec)?;
+
+    let staging = staging_path(output);
+    let args = plugin.build_args(input, &staging, &from, &to);
+
+    match run(&program, spec.name, args) {
         Ok(()) => {
             std::fs::rename(&staging, output)?;
             Ok(())
@@ -80,13 +50,57 @@ pub fn convert(input: &str, output: &str) -> Result<(), MFCCError> {
     }
 }
 
+// find the tool's binary, offering to download it if it isn't installed
+fn resolve_tool(spec: &ToolSpec) -> Result<PathBuf, MFCCError> {
+    if let Some(path) = registry::find_existing(spec) {
+        return Ok(path);
+    }
+
+    let src = registry::source_for_current(spec).ok_or_else(|| {
+        MFCCError::PluginNotFound(format!(
+            "{} is not installed and no download is available for this platform",
+            spec.name
+        ))
+    })?;
+
+    if !confirm_download(spec.name, src)? {
+        return Err(MFCCError::PluginNotFound(format!(
+            "{} is required. run: omni plugin install {}",
+            spec.name, spec.name
+        )));
+    }
+
+    eprintln!("downloading {}...", spec.name);
+    let path = registry::download_install(spec)?;
+    eprintln!("installed {} to {}", spec.name, path.display());
+    Ok(path)
+}
+
+// ask before pulling down a large binary. never blocks a non interactive run.
+fn confirm_download(name: &str, src: &Source) -> Result<bool, MFCCError> {
+    use std::io::{IsTerminal, Write};
+
+    let mb = src.approx_bytes as f64 / 1_000_000.0;
+
+    if !std::io::stdin().is_terminal() {
+        eprintln!("{name} is not installed (~{mb:.0} MB). run: omni plugin install {name}");
+        return Ok(false);
+    }
+
+    eprint!("{name} is not installed (~{mb:.0} MB). download now? [y/N] ");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
 // run the tool and wait, keeping stderr around for the error message
-fn run(converter: Converter, input: &Path, staging: &Path) -> Result<(), MFCCError> {
-    let output = Command::new(converter.program())
-        .args(converter.args(input, staging))
+fn run(program: &Path, label: &str, args: Vec<OsString>) -> Result<(), MFCCError> {
+    let output = Command::new(program)
+        .args(&args)
         .output()
         .map_err(|err| MFCCError::ExecutionError {
-            plugin: converter.program().to_string(),
+            plugin: label.to_string(),
             message: format!("failed to launch: {err}"),
         })?;
 
@@ -98,7 +112,7 @@ fn run(converter: Converter, input: &Path, staging: &Path) -> Result<(), MFCCErr
     let detail = stderr.trim();
     let detail = if detail.is_empty() { "no error output" } else { detail };
     Err(MFCCError::ExecutionError {
-        plugin: converter.program().to_string(),
+        plugin: label.to_string(),
         message: format!(
             "exited with {}: {detail}",
             output
@@ -110,40 +124,15 @@ fn run(converter: Converter, input: &Path, staging: &Path) -> Result<(), MFCCErr
     })
 }
 
-// document to document goes through pandoc, media to media through ffmpeg,
-// anything else we don't handle yet
-fn select_converter(input: &Path, output: &Path) -> Result<Converter, MFCCError> {
-    let from = extension(input).unwrap_or_default();
-    let to = extension(output).unwrap_or_default();
-
-    if is_document(&from) && is_document(&to) {
-        Ok(Converter::Pandoc)
-    } else if is_media(&from) && is_media(&to) {
-        Ok(Converter::Ffmpeg)
-    } else {
-        Err(MFCCError::PluginNotFound(format!(
-            "no converter for '.{from}' -> '.{to}'"
-        )))
-    }
-}
-
 fn extension(path: &Path) -> Option<String> {
     path.extension()
         .and_then(OsStr::to_str)
         .map(|ext| ext.to_ascii_lowercase())
 }
 
-fn is_document(ext: &str) -> bool {
-    DOCUMENT_EXTS.contains(&ext)
-}
-
-fn is_media(ext: &str) -> bool {
-    MEDIA_EXTS.contains(&ext)
-}
-
 // unique staging path next to the destination. keeping it on the same
 // filesystem means the final rename is atomic instead of a copy.
-fn staging_path(output: &Path) -> Result<PathBuf, MFCCError> {
+fn staging_path(output: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty());
@@ -157,7 +146,7 @@ fn staging_path(output: &Path) -> Result<PathBuf, MFCCError> {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
 
     let name = format!(".omni_staging_{}_{}_{}.{}", std::process::id(), nanos, seq, ext);
-    Ok(dir.join(name))
+    dir.join(name)
 }
 
 #[cfg(test)]
@@ -165,33 +154,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selects_pandoc_for_document_pairs() {
-        let c = select_converter(Path::new("a.md"), Path::new("b.html")).unwrap();
-        assert_eq!(c, Converter::Pandoc);
+    fn routes_media_to_ffmpeg() {
+        let from = extension(Path::new("clip.mp4")).unwrap();
+        let to = extension(Path::new("clip.mp3")).unwrap();
+        let plugin = plugins::find(&from, &to).unwrap();
+        assert_eq!(plugin.tool().name, "ffmpeg");
     }
 
     #[test]
-    fn selects_ffmpeg_for_media_pairs() {
-        let c = select_converter(Path::new("clip.mp4"), Path::new("clip.mp3")).unwrap();
-        assert_eq!(c, Converter::Ffmpeg);
-    }
-
-    #[test]
-    fn rejects_mixed_and_unknown_pairs() {
-        assert!(select_converter(Path::new("a.md"), Path::new("b.mp3")).is_err());
-        assert!(select_converter(Path::new("a.xyz"), Path::new("b.abc")).is_err());
+    fn unknown_pair_has_no_plugin() {
+        let from = extension(Path::new("a.md")).unwrap();
+        let to = extension(Path::new("b.mp3")).unwrap();
+        assert!(plugins::find(&from, &to).is_none());
     }
 
     #[test]
     fn staging_path_is_in_destination_directory() {
-        let staging = staging_path(Path::new("/some/dir/out.html")).unwrap();
+        let staging = staging_path(Path::new("/some/dir/out.html"));
         assert_eq!(staging.parent().unwrap(), Path::new("/some/dir"));
         assert_eq!(staging.extension().unwrap(), "html");
     }
 
     #[test]
     fn staging_path_handles_bare_filename() {
-        let staging = staging_path(Path::new("out.html")).unwrap();
+        let staging = staging_path(Path::new("out.html"));
         assert_eq!(staging.parent().unwrap(), Path::new("."));
     }
 }

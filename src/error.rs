@@ -10,4 +10,10 @@ pub enum MFCCError {
 
     #[error("Execution failed for plugin: '{plugin}': {message}")]
     ExecutionError {plugin: String, message: String},
+
+    #[error("Download failed: {0}")]
+    Download(String),
+
+    #[error("Checksum mismatch for {tool}: expected {expected}, got {actual}")]
+    Checksum { tool: String, expected: String, actual: String },
 }

@@ -3,5 +3,7 @@
 
 pub mod error;
 pub mod executor;
+pub mod plugins;
+pub mod registry;
 
 pub use error::MFCCError;

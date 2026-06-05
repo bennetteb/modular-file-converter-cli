@@ -1,7 +1,7 @@
 use clap::{Args, Parser, Subcommand};
 
 use modular_file_converter_cli::error::MFCCError;
-use modular_file_converter_cli::executor;
+use modular_file_converter_cli::{executor, plugins, registry};
 
 #[derive(Parser)]
 #[command(name = "omni", version, about = "unified offline file converter engine")]
@@ -46,7 +46,10 @@ fn main() -> Result<(), MFCCError> {
     match cli.command {
         Commands::Plugin(plugin_args) => match plugin_args.action {
             PluginCommands::Install { name } => {
-                println!("Installing plugin: {name}");
+                let plugin = plugins::by_name(&name)
+                    .ok_or_else(|| MFCCError::PluginNotFound(name.clone()))?;
+                let path = registry::download_install(&plugin.tool())?;
+                println!("Installed {name} to {}", path.display());
             }
             PluginCommands::Link { path } => {
                 println!("Linking path: {path}");
