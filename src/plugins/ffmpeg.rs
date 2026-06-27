@@ -4,8 +4,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::Converter;
-use crate::registry::{Source, ToolSpec};
+use super::{Converter, Deps};
+use crate::registry::{Archive, Source, ToolSpec};
 
 const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "avi", "mov", "webm"];
 const AUDIO_EXTS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"];
@@ -19,24 +19,28 @@ const SOURCES: &[Source] = &[
         url: "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-darwin-arm64",
         sha256: Some("9f865039102a1139c7057d7f21ddaacd106d602fa3af1f99b70f43d520439b8c"),
         approx_bytes: 47_078_120,
+        archive: Archive::Raw,
     },
     Source {
         target: "darwin-x64",
         url: "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-darwin-x64",
         sha256: None,
         approx_bytes: 78_000_000,
+        archive: Archive::Raw,
     },
     Source {
         target: "linux-x64",
         url: "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-linux-x64",
         sha256: None,
         approx_bytes: 128_513_072,
+        archive: Archive::Raw,
     },
     Source {
         target: "windows-x64",
         url: "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-win32-x64",
         sha256: None,
         approx_bytes: 126_518_784,
+        archive: Archive::Raw,
     },
 ];
 
@@ -58,7 +62,7 @@ impl Converter for Ffmpeg {
         }
     }
 
-    fn build_args(&self, input: &Path, staging: &Path, from: &str, to: &str) -> Vec<OsString> {
+    fn build_args(&self, input: &Path, staging: &Path, from: &str, to: &str, _deps: &Deps) -> Vec<OsString> {
         let mut args: Vec<OsString> = ["-loglevel", "error", "-y", "-i"]
             .iter()
             .map(OsString::from)
@@ -140,7 +144,7 @@ mod tests {
 
     fn args(from: &str, to: &str) -> Vec<String> {
         Ffmpeg
-            .build_args(Path::new("in"), Path::new("out"), from, to)
+            .build_args(Path::new("in"), Path::new("out"), from, to, &Deps::default())
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()

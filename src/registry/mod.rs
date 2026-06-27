@@ -9,8 +9,11 @@ use sha2::{Digest, Sha256};
 
 use crate::error::MFCCError;
 
+pub mod archive;
 pub mod crypto;
 pub mod network;
+
+pub use archive::Archive;
 
 // where to get a tool's binary on one platform
 pub struct Source {
@@ -18,6 +21,8 @@ pub struct Source {
     pub url: &'static str,
     pub sha256: Option<&'static str>,
     pub approx_bytes: u64,
+    // how the download is packaged
+    pub archive: Archive,
 }
 
 // the binary a plugin depends on and where to fetch it
@@ -102,12 +107,13 @@ pub fn download_install(spec: &ToolSpec) -> Result<PathBuf, MFCCError> {
         .ok_or_else(|| MFCCError::Download("could not locate a data directory".to_string()))?;
     std::fs::create_dir_all(&dir)?;
 
-    let final_path = dir.join(managed_filename(spec));
-    let tmp = dir.join(format!(".{}.download", spec.binary));
+    let binary_name = managed_filename(spec);
+    let final_path = dir.join(&binary_name);
+    let download_tmp = dir.join(format!(".{}.part", spec.binary));
 
-    // stream to a temp file next to the destination, hashing as we go
+    // stream the download to a temp file, hashing as we go
     let mut response = network::get(src.url)?;
-    let mut file = std::fs::File::create(&tmp)?;
+    let mut file = std::fs::File::create(&download_tmp)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -123,10 +129,11 @@ pub fn download_install(spec: &ToolSpec) -> Result<PathBuf, MFCCError> {
     file.flush()?;
     drop(file);
 
+    // the pinned hash covers the downloaded asset (archive or raw binary)
     if let Some(expected) = src.sha256 {
         let actual = crypto::hex(hasher);
         if !crypto::matches(&actual, expected) {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(&download_tmp);
             return Err(MFCCError::Checksum {
                 tool: spec.name.to_string(),
                 expected: expected.to_string(),
@@ -135,8 +142,24 @@ pub fn download_install(spec: &ToolSpec) -> Result<PathBuf, MFCCError> {
         }
     }
 
-    set_executable(&tmp)?;
-    std::fs::rename(&tmp, &final_path)?;
+    match src.archive {
+        Archive::Raw => {
+            set_executable(&download_tmp)?;
+            std::fs::rename(&download_tmp, &final_path)?;
+        }
+        kind => {
+            let extracted = dir.join(format!(".{}.bin", spec.binary));
+            if let Err(err) = archive::extract_binary(&download_tmp, kind, &binary_name, &extracted) {
+                let _ = std::fs::remove_file(&download_tmp);
+                let _ = std::fs::remove_file(&extracted);
+                return Err(err);
+            }
+            let _ = std::fs::remove_file(&download_tmp);
+            set_executable(&extracted)?;
+            std::fs::rename(&extracted, &final_path)?;
+        }
+    }
+
     Ok(final_path)
 }
 
@@ -162,8 +185,8 @@ mod tests {
         name: "demo",
         binary: "demo",
         sources: &[
-            Source { target: "darwin-arm64", url: "u1", sha256: Some("aa"), approx_bytes: 1 },
-            Source { target: "linux-x64", url: "u2", sha256: None, approx_bytes: 2 },
+            Source { target: "darwin-arm64", url: "u1", sha256: Some("aa"), approx_bytes: 1, archive: Archive::Raw },
+            Source { target: "linux-x64", url: "u2", sha256: None, approx_bytes: 2, archive: Archive::Raw },
         ],
     };
 

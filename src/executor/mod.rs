@@ -35,8 +35,15 @@ pub fn convert(input: &str, output: &str) -> Result<(), MFCCError> {
     let spec = plugin.tool();
     let program = resolve_tool(&spec)?;
 
+    // resolve any extra tools this job needs (e.g. a pdf engine)
+    let mut deps = plugins::Deps::default();
+    for dep in plugin.dependencies(&from, &to) {
+        let path = resolve_tool(&dep)?;
+        deps.insert(dep.name, path);
+    }
+
     let staging = staging_path(output);
-    let args = plugin.build_args(input, &staging, &from, &to);
+    let args = plugin.build_args(input, &staging, &from, &to, &deps);
 
     match run(&program, spec.name, args) {
         Ok(()) => {
